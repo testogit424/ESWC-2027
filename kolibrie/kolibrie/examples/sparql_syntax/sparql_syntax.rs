@@ -1,0 +1,95 @@
+/*
+ * Copyright © 2024 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use kolibrie::prelude::*;
+use kolibrie::streamertail_optimizer::optimizer::Streamertail;
+use kolibrie::streamertail_optimizer::utils::build_logical_plan_from_group;
+use shared::query::SparqlOperation;
+use std::time::Instant;
+
+fn streamertail_optimizer_sparql() {
+    let mut database = KolibrieDB::new();
+
+    let mut rdf_data = String::from(
+        r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="http://example.org/">"#,
+    );
+
+    for i in 0..1_000_000 {
+        let person_uri = format!("http://example.org/person{}", i);
+        let loved_person_uri = format!("http://example.org/person{}", (i + 1) % 1_000_000);
+
+        rdf_data.push_str(&format!(
+            r#"
+            <rdf:Description rdf:about="{person}">
+                <ex:loves rdf:resource="{loved_person}"/>
+            </rdf:Description>"#,
+            person = person_uri,
+            loved_person = loved_person_uri,
+        ));
+    }
+
+    rdf_data.push_str("</rdf:RDF>");
+
+    database.parse_rdf(&rdf_data);
+    database.build_all_indexes();
+
+    let sparql_query = r#"
+    PREFIX ex: <http://example.org/>
+    SELECT ?loved_person
+    WHERE {
+        <http://example.org/person5> ex:loves ?loved_person .
+        ?loved_person ex:loves <http://example.org/person7>
+    }"#;
+
+    if let Ok((_, parsed)) = parse_combined_query(sparql_query) {
+        let Some(SparqlOperation::Select(select)) = parsed.sparql else {
+            eprintln!("Expected a SELECT query.");
+            return;
+        };
+        let prefixes = parsed.prefixes;
+
+        database.extend_prefixes(prefixes.clone());
+
+        let logical_plan =
+            build_logical_plan_from_group(&select.pattern, &prefixes, &mut database).unwrap();
+
+        let mut optimizer = Streamertail::new(&database);
+        let physical_plan = optimizer.find_best_plan(&logical_plan);
+
+        println!("Logical Plan: {:?}", logical_plan);
+        println!("Optimized Physical Plan: {:?}", physical_plan);
+
+        let start = Instant::now();
+        let results = physical_plan.execute(&mut database);
+        let duration = start.elapsed();
+
+        let selected_vars: Vec<String> = select
+            .variables
+            .iter()
+            .filter(|(agg_type, _, _)| *agg_type == "VAR")
+            .map(|(_, var, _)| var.to_string())
+            .collect();
+
+        println!("Query execution time: {:?}", duration);
+        println!("Results:");
+        for result in results {
+            for var in &selected_vars {
+                if let Some(value) = result.get(var) {
+                    println!("{} = {}", var, value);
+                }
+            }
+            println!("---");
+        }
+    } else {
+        eprintln!("Failed to parse the SPARQL query.");
+    }
+}
+
+fn main() {
+    streamertail_optimizer_sparql();
+}

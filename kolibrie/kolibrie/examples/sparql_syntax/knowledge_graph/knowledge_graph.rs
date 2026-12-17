@@ -1,0 +1,218 @@
+/*
+ * Copyright © 2024 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use datalog::parser_n3_logic::parse_n3_rule;
+use datalog::reasoning::backward_chaining::resolve_term;
+use datalog::reasoning::*;
+use shared::rule::Rule;
+use shared::terms::Term;
+
+fn knowledge_graph() {
+    let mut graph = Reasoner::new();
+
+    graph.add_abox_triple("Alice", "hasParent", "Bob");
+    graph.add_abox_triple("Bob", "hasParent", "Charlie");
+
+    let has_parent_id = graph.encode_term("hasParent");
+    let has_grandparent_id = graph.encode_term("hasGrandparent");
+
+    let grandparent_rule = Rule {
+        premise: vec![
+            (
+                Term::Variable("X".to_string()),
+                Term::Constant(has_parent_id),
+                Term::Variable("Y".to_string()),
+            ),
+            (
+                Term::Variable("Y".to_string()),
+                Term::Constant(has_parent_id),
+                Term::Variable("Z".to_string()),
+            ),
+        ],
+        negative_premise: vec![],
+        builtins: Vec::new(),
+        conclusion: vec![(
+            Term::Variable("X".to_string()),
+            Term::Constant(has_grandparent_id),
+            Term::Variable("Z".to_string()),
+        )],
+        filters: vec![],
+    };
+
+    graph.add_rule(grandparent_rule);
+
+    let inferred_facts = graph.infer_new_facts();
+
+    for triple in inferred_facts {
+        println!(
+            "{} -- {} -- {}",
+            graph.decode_term(triple.subject).unwrap(),
+            graph.decode_term(triple.predicate).unwrap(),
+            graph.decode_term(triple.object).unwrap()
+        );
+    }
+}
+
+fn backward_chaining() {
+    let mut kg = Reasoner::new();
+
+    kg.add_abox_triple("Alice", "parent", "Bob");
+    kg.add_abox_triple("Bob", "parent", "Charlie");
+
+    let parent = kg.encode_term("parent");
+    let ancestor = kg.encode_term("ancestor");
+    let charlie = kg.encode_term("Charlie");
+
+    let rule1 = Rule {
+        premise: vec![(
+            Term::Variable("X".to_string()),
+            Term::Constant(parent),
+            Term::Variable("Y".to_string()),
+        )],
+        negative_premise: vec![],
+        builtins: Vec::new(),
+        conclusion: vec![(
+            Term::Variable("X".to_string()),
+            Term::Constant(ancestor),
+            Term::Variable("Y".to_string()),
+        )],
+        filters: vec![],
+    };
+
+    let rule2 = Rule {
+        premise: vec![
+            (
+                Term::Variable("X".to_string()),
+                Term::Constant(parent),
+                Term::Variable("Y".to_string()),
+            ),
+            (
+                Term::Variable("Y".to_string()),
+                Term::Constant(ancestor),
+                Term::Variable("Z".to_string()),
+            ),
+        ],
+        negative_premise: vec![],
+        builtins: Vec::new(),
+        conclusion: vec![(
+            Term::Variable("X".to_string()),
+            Term::Constant(ancestor),
+            Term::Variable("Z".to_string()),
+        )],
+        filters: vec![],
+    };
+
+    kg.add_rule(rule1);
+    kg.add_rule(rule2);
+
+    let query = (
+        Term::Variable("A".to_string()),
+        Term::Constant(ancestor),
+        Term::Constant(charlie),
+    );
+
+    let results = kg.backward_chaining(&query);
+
+    for res in results {
+        if let Some(ancestor_term) = res.get("A") {
+            if let Term::Constant(ancestor_id) = resolve_term(ancestor_term, &res) {
+                if let Some(ancestor_name) = kg.decode_term(ancestor_id) {
+                    println!("Ancestor: {}", ancestor_name);
+                }
+            }
+        }
+    }
+}
+
+fn test() {
+    let input = "@prefix test: <http://www.test.be/test#>.
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>.
+{ ?s rdf:type test:SubClass. } => { ?s rdf:type test:SuperType. }";
+
+    let mut graph = Reasoner::new();
+
+    graph.add_abox_triple(
+        "http://example2.com/a",
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+        "http://www.test.be/test#SubClass",
+    );
+
+    match parse_n3_rule(input, &mut graph) {
+        Ok((_, (prefixes, rule))) => {
+            println!("Parsed Prefixes:");
+            for (prefix, uri) in prefixes {
+                println!("{}: <{}>", prefix, uri);
+            }
+
+            println!("\nParsed Rule:");
+            println!("{:?}", rule);
+
+            graph.add_rule(rule);
+
+            let old_facts = graph.dataset_index.query(None, None, None);
+
+            let inferred_facts = graph.infer_new_facts();
+
+            println!("\nOriginal and Inferred Facts:");
+            for triple in old_facts.iter().chain(inferred_facts.iter()) {
+                let s = graph.decode_term(triple.subject).unwrap();
+                let p = graph.decode_term(triple.predicate).unwrap();
+                let o = graph.decode_term(triple.object).unwrap();
+                println!("<{}> -- <{}> -- <{}> .", s, p, o);
+            }
+        }
+        Err(error) => eprintln!("Failed to parse rule: {:?}", error),
+    }
+}
+
+fn test2() {
+    let mut kg = Reasoner::new();
+
+    let n3_rule = r#"@prefix ex: <http://example.org/family#>.
+{ ?x ex:hasParent ?y. ?y ex:hasSibling ?z. } => { ?x ex:hasUncleOrAunt ?z. }."#;
+
+    kg.add_abox_triple("John", "ex:hasParent", "Mary");
+    kg.add_abox_triple("Mary", "ex:hasSibling", "Robert");
+
+    match parse_n3_rule(&n3_rule, &mut kg) {
+        Ok((_, (prefixes, rule))) => {
+            println!("Parsed Prefixes:");
+            for (prefix, uri) in prefixes {
+                println!("{}: <{}>", prefix, uri);
+            }
+
+            println!("\nParsed Rule:");
+            println!("{:?}", rule);
+
+            kg.add_rule(rule);
+
+            let old_facts = kg.dataset_index.query(None, None, None);
+
+            let inferred_facts = kg.infer_new_facts();
+
+            println!("\nOriginal and Inferred Facts:");
+            for triple in old_facts.iter().chain(inferred_facts.iter()) {
+                let s = kg.decode_term(triple.subject).unwrap();
+                let p = kg.decode_term(triple.predicate).unwrap();
+                let o = kg.decode_term(triple.object).unwrap();
+                println!("<{}> <{}> <{}>.", s, p, o);
+            }
+        }
+        Err(error) => eprintln!("Failed to parse rule: {:?}", error),
+    }
+}
+
+fn main() {
+    knowledge_graph();
+    println!("=======================================");
+    backward_chaining();
+    println!("=======================================");
+    test();
+    println!("=======================================");
+    test2();
+}

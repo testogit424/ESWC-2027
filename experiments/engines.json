@@ -1,0 +1,9 @@
+[
+  {
+    "id": "deepproblog-kg",
+    "label": "DeepProbLog + RDF store",
+    "stages": ["train", "reason"],
+    "supervision": ["digits", "sums"],
+    "argv": ["{python}", "adapters/deepproblog_kg/run_engine.py", "{request}", "{result}", "{threads}"]
+  }
+]

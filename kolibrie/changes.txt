@@ -1,0 +1,557 @@
+0.4.0
+Added
+- The SPARQL parser covers the whole SPARQL 1.1 Query and Update grammar, including `SERVICE`, and passes all 1,085 W3C SPARQL 1.0 and 1.1 syntax tests, plus the queries and updates the W3C evaluation tests use (`cargo test -p kolibrie --test w3c_sparql11_syntax_test`)
+- Queries parse `OPTIONAL`, `MINUS`, `SERVICE [SILENT]`, `FILTER [NOT] EXISTS`, `IN` and `NOT IN`, property paths, `[ ]` blank nodes and `( )` collections in any position, the full expression grammar with every SPARQL 1.1 built-in function, `SAMPLE`, `GROUP_CONCAT` with `SEPARATOR`, `(expression AS ?v)` in `SELECT`, `REDUCED`, `HAVING`, `OFFSET`, expressions in `GROUP BY` and `ORDER BY`, a `VALUES` block after `WHERE`, `CONSTRUCT` (with its `WHERE` short form), `ASK`, `DESCRIBE` and `BASE`
+- Updates parse `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `WITH`, `USING` and `USING NAMED`, and several operations separated by `;`, which run in order
+- `kolibrie::parser::parse_sparql11_query` and `parse_sparql11_update` accept standard SPARQL 1.1 only, refusing Kolibrie's extensions (RDF-star `<< >>`, user-defined functions called by a bare name, aggregates without `( ... AS ?x)`), and apply the checks the specification states beside its grammar: a blank node label is not reused across basic graph patterns or update operations, a `BIND` or `AS` variable is not already in scope, `SELECT *` is not used with `GROUP BY`, a grouped query projects only grouped variables, and `DATA` blocks hold no variables and `DELETE` templates no blank nodes
+- `kolibrie::program::compile_program_with_n3` takes a program's N3 rules `{ body } => { head } .` as a separate N3 document beside its Kolibrie text, each read by its own parser, so no text mixes SPARQL-style statements and N3. A body may use the `math:` built-ins `sum`, `product`, `difference`, `quotient`, `integerQuotient` and `remainder` and the numeric comparisons; each runs once per grounding and adds no probabilistic fact, so a derived fact's lineage stays the conjunction of the facts its premises matched, as with DeepProbLog's `is`. N3 rules run in the mode of the program's `RULE` blocks, and with SDD when there are none. A rule whose computed value can reach its own body again is refused, since forward chaining might never stop
+- `FILTER` and `BIND` evaluate any SPARQL 1.1 expression: every §17.4 built-in (`REGEX`, `REPLACE`, `STRLEN`, `UCASE`, `CONCAT`, `IF`, `COALESCE`, `BOUND`, `sameTerm`, `IN` and `NOT IN`, the date accessors, `NOW`, `RAND`, `BNODE`, `UUID`, `STRUUID`, `MD5`, `SHA1`, `SHA256`, `SHA384`, `SHA512`, XSD casts and the RDF-star `TRIPLE`, `SUBJECT`, `PREDICATE`, `OBJECT` and `isTRIPLE`), in parallel chunks over dictionary ids. A function registered with `register_udf` can be called from `FILTER` as well as `BIND`. A `BIND` whose expression is an error leaves its variable unbound, as SPARQL says
+- `OPTIONAL` runs as SPARQL's left join, in parallel: the optional pattern is evaluated on its own, and a `FILTER` inside it decides which matches count, reading the outer solution's variables too
+- `SELECT` runs every solution modifier inside the plan, over dictionary ids and in parallel: `GROUP BY` with expressions and `AS`, all seven aggregates with `DISTINCT` and `GROUP_CONCAT`'s `SEPARATOR`, `HAVING`, expressions in `SELECT`, `ORDER BY` expressions, `OFFSET`, and a trailing `VALUES`. A sub-select runs the same way, so the two can no longer disagree
+- `EXISTS` and `NOT EXISTS` run in a group's `FILTER` and in `BIND`, anywhere inside the expression, substituting each solution into the pattern as SPARQL defines them, so a `FILTER` inside the pattern reads the outer solution. Each runs set at a time: a pattern that only matches is evaluated once and probed by hash, and any other has every solution pushed into it at once, whichever the optimizer costs lower. `EXISTS` inside an `OPTIONAL`'s own filter, `HAVING`, or a `SELECT`, `GROUP BY` or `ORDER BY` expression is still refused
+- `MINUS` runs as SPARQL's set difference, in parallel: a solution is removed only by one that agrees with it on a variable both bind, so a `MINUS` sharing no variable removes nothing, and inside `GRAPH ?g` the graph variable is not one the two sides share
+- Blank nodes in query patterns match like variables no solution shows: `_:b`, `[ ]` and `[ … ]` property lists, and `( … )` collections, which match the `rdf:first` and `rdf:rest` cells of a list
+- `BASE` resolves relative IRIs in a `SELECT`'s patterns, `FROM` and `FROM NAMED`, and relative `PREFIX` namespaces
+- Property paths run: a sequence `p/q` joins its steps, `p|q` is a union and `^p` swaps the ends, keeping each route as SPARQL does; `p*`, `p+`, `p?` and negated sets `!(p|^q)` give each pair of ends once. A path is walked from whichever end the plan binds first, each distinct start once and in parallel, and from every node that can begin it when neither end is bound. The new `PathScan` operator, with `PathExpr` and `PathPattern`, does the walking, and `shared::query::PropertyPath` holds a parsed path
+- `streamertail_optimizer::rewrite` rewrites a plan before it is costed, without changing its answers: a filter `a && b` becomes two filters that move separately, and a filter moves into the branches of a `UNION`, onto the left side of a `MINUS` or `OPTIONAL`, below `DISTINCT`, `ORDER BY`, a `BIND`, an `EXISTS` mark and projections, and onto the side of a join that always binds what it reads. Within a basic graph pattern, a filter runs as soon as the join order binds its variables. A `MINUS` that can share no variable with its left side is dropped, since it removes nothing
+- `ASK`, `CONSTRUCT` and `DESCRIBE` run. `execute_query::execute_query_results` answers any query with `results::QueryResults`: `Solutions` for a `SELECT`, `Boolean` for an `ASK`, which stops at its first solution, and `Graph` for a `CONSTRUCT` or `DESCRIBE`, its triples as `TermTriple`s, each once. A `CONSTRUCT` template takes `[ ]`, `( )` and quoted triples, makes new blank nodes for each solution, and leaves out a triple with an unbound variable, a literal subject or a predicate that is not an IRI; it adds nothing to the store. A `DESCRIBE` gives each resource's Concise Bounded Description in the query's default graph: the triples with the resource as subject, and, through each blank node object, that blank node's own
+- `results::ResultFormat` writes results as SPARQL Query Results JSON, XML, CSV and TSV, and a graph as N-Triples or Turtle, with RDF-star quoted triples; `ResultFormat::negotiate` picks a format from an HTTP `Accept` header, and `results::ResultTerm` takes a result value apart
+- The SPARQL protocol (`sparql_protocol::answer`) answers a query in the format its `Accept` header asks for, with that media type, or `406 Not Acceptable` when none fits; without `Accept` it answers in plain text as before, with `true` or `false` for an `ASK` and N-Triples for a graph
+- The HTTP server's `/query` answers `ASK`, `CONSTRUCT` and `DESCRIBE`: each result keeps `data` and adds `vars` for a `SELECT`, `boolean` for an `ASK` and `graph`, a list of `[subject, predicate, object]`, for a graph
+- The Python `KolibrieDB` has `query_results(query, format=None)`: a dict of `vars` and `rows` for a `SELECT`, a bool for an `ASK`, a list of triples for a graph, or the answer written in `format`; `kolibrie-cli` takes `--format` and prints every form; `kolibrie-api`'s prelude exports `execute_query_results`, `QueryResults`, `ResultFormat`, `ResultTerm` and `TermTriple`
+- Every SPARQL 1.1 Update operation runs. `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE` and `COPY` act on the default graph, one graph, `NAMED` or `ALL`, with `SILENT` turning an error into doing nothing. `WITH`, `USING` and `USING NAMED` choose the graphs an update reads and writes. `BASE` resolves relative IRIs in updates, and update templates take `[ ]`, `( )` and quoted triples, compiled once per request and filled in from the solutions in parallel
+- `LOAD` reads a Turtle, N-Triples or RDF/XML file named by a `file:` IRI into the default graph or `INTO GRAPH`, resolving its relative IRIs against the file's own. It reads only under a directory allowed with `KolibrieDB::allow_file_load` (also in Python), and is off until then; an `http:` IRI is refused, since Kolibrie does not access the network
+- `SERVICE SILENT` gives the one solution that binds nothing, as SPARQL allows when an endpoint fails; `SERVICE` without `SILENT` is refused with `QUERY_UNSUPPORTED`, since Kolibrie does not access the network
+- The W3C SPARQL 1.0 and 1.1 evaluation tests run with `cargo test -p kolibrie --test w3c_sparql11_eval_test`, comparing solutions as bags (and in order under `ORDER BY`), booleans, graphs and the dataset after an update, with blank nodes matched up to renaming: 584 of the 637 pass, including every Update test. The rest are listed in `tests/w3c_eval/known_failures.txt`, and the test fails when the list is out of date, so it only shrinks
+- The `sparql11_shapes` benchmark times `OPTIONAL` chains, `MINUS`, `EXISTS`, property paths, `GROUP BY`, `ORDER BY` with `LIMIT` and `DISTINCT` on generated data, on one thread and on all
+- `shared::expr`, the one SPARQL expression evaluator that Kolibrie's queries, the RSP engine and the N3 and SPARQL 1.2 RL reasoners share: typed values with the integer, decimal, float and double tower, effective boolean value, three-valued errors, and evaluation over rows of ids with a per-thread term cache
+- `shared::rule::Rule::builtins`, which semi-naive materialisation with and without provenance evaluates, and `n3::builtins::evaluate_ground`, which evaluates `math:` built-ins on ground terms as the N3 reasoner does
+Changed
+- `execute`, `execute_sparql_query` and `execute_sparql_with_ml_context` return solutions only: for an `ASK`, `CONSTRUCT` or `DESCRIBE` they return `QUERY_UNSUPPORTED` naming `execute_query_results`
+- An update request is applied whole or not at all: when one of its operations fails, every change it made is undone. The SPARQL protocol's `update_result` runs an update once, where it used to retry a failed update in the older syntax and could apply part of it twice, and answers `Update Successful (inserted N, deleted M)` or `Update Failed: <reason>`
+- An update template's triple is checked by its terms' kinds, so a subject that is a literal or a predicate that is not an IRI leaves the triple out, whatever the store holds
+- A query using a SPARQL 1.1 form the engine cannot run yet, now only `EXISTS` in an `OPTIONAL`'s own filter, `HAVING`, or a `SELECT`, `GROUP BY` or `ORDER BY` expression, is refused with `QUERY_UNSUPPORTED: <form> is parsed but not yet executed`, instead of a parse error; nothing is answered with wrong rows. The README's SPARQL 1.1 coverage table lists what is parsed and what is executed
+- The `WHERE` and `CONSTRUCT` bodies of `RULE`, `REGISTER`, `RETRIEVE ... WITH` and the ML clauses are read with the SPARQL grammar, so they also take `#` comments, `,` object lists, several statements in one `CONSTRUCT`, decimals such as `21.5`, single-quoted literals and lowercase keywords; property paths, `[ ]`, `( )` and `OPTIONAL` in a rule body are refused, since rules match plain triples
+- `kolibrie::parser` is a directory of modules instead of one file; its public functions are `parse_combined_query`, `parse_combined_query_with_options`, `parse_standalone_rule`, `parse_sparql11_query`, `parse_sparql11_update` and `convert_combined_rule`
+- `parse_sparql_query`, `parse_quoted_triple`, `parse_triple_block`, `parse_filter`, `parse_where`, `parse_prefix`, `parse_comparison`, `parse_group_by`, `parse_order_by`, `parse_limit`, `parse_from_named_window`, `parse_stream_type` and `parse_window_spec` are removed; parse the whole query with `parse_combined_query` and read the part from its result
+- `shared::query` holds the new forms: `FilterExpression` gains `Exists`, `NotExists` and `In`; `GroupGraphPattern` gains `Optional`, `Minus`, `Service`, `Path` and `BindExpression`; `SparqlOperation` gains `Construct`, `Ask`, `Describe` and `UpdateSequence`, for several `;`-separated operations; `UpdateOperation` gains `Modify`, a DELETE/INSERT with `WITH` or `USING`, and `Load`, `Clear`, `Drop`, `Create`, `Add`, `Move` and `Copy`, with the new `GraphTarget`; `SelectQuery` gains `reduced`, `having`, `offset` and `values`; `CombinedQuery` gains `base`; a projection item of kind `"EXPR"` carries an expression's text
+- The MNIST addition rules are N3 files, `mnist_addition_rule.n3` and `mnist_check_rules.n3`, written as DeepProbLog writes them: `mnist:digit` gives each image an `xsd:integer` 0–9, addition is `(?a ?b) math:sum ?s`, parity is `math:remainder` and sums are integers. The 100-fact addition table remains as `TABLE_PROGRAM`, a baseline the tests hold the N3 rules to
+- `FILTER` in SPARQL and RSP-QL queries follows SPARQL's rules: terms compare by value and type, so `1 = 1.0` is true, `"Ann"` and `"Ann"@en` differ, and comparing a plain string with a number is a type error that rejects the row. Data compared as numbers must be typed, such as `"300"^^xsd:integer`; a plain `"300"` was compared as a number before. `FILTER` in `RULE` blocks keeps its earlier comparison for now
+- Aggregates return typed literals, as SPARQL defines them: `COUNT` and an integer `SUM` give `"3"^^xsd:integer` where they gave `3`, and `AVG` gives an `xsd:decimal` such as `"2.0"^^xsd:decimal`. An aggregate passes over unbound values; one over a value it cannot take, such as a string in a `SUM`, leaves its variable unbound
+- Hash joins, `OPTIONAL`, `MINUS` and hashed `EXISTS` index their build side by a 64-bit hash of the shared values instead of an allocated key per row, built in parallel parts when the side is large; in a query the planner expects to be large, the two sides of a hash join, `OPTIONAL` or `MINUS`, and the branches of a `UNION`, run in parallel
+- An `OPTIONAL` whose left side is selective pushes its solutions into the optional pattern (`BindLeftJoin`), when that gives the same answer, instead of evaluating the whole optional pattern on its own; the optimizer chooses by cost
+- `FILTER` and `BIND` expressions read constants and cached terms without copying them, decide comparisons and tests such as `STRSTARTS` or `REGEX` without building `true` and `false` literals, reuse each compiled regular expression instead of rebuilding its search state for every solution, and add, subtract, multiply and compare integers that fit in 64 bits without arbitrary-precision arithmetic: string and arithmetic filters run 1.6 to 12 times faster per solution. An ordering comparison of a number with an IRI, a blank node or a string is decided as the error it is without decoding the term
+- A small query runs on the thread that calls it and never waits on rayon's thread pool, whose round trip costs tens of microseconds on some systems: a per-solution step such as a projection, a hash-join probe or a bind join works in parallel only from 1,024 solutions, or inside the pool, where a query the planner expects to be large runs whole. The planner estimates each sub-plan once, from its inputs' estimates, instead of again for every alternative above it, plans a query without building a memo key it would never reuse, and orders a group's scans by numbered variables without copying their names. The parser reads a variable, string or number in an expression without first trying it as each built-in function name, and a triple pattern without building lists for a plain predicate. On the railway replay workloads, a query answered in about 25 microseconds takes 3 to 5 microseconds longer than before; larger ones take as long or up to 40% less
+- `LIMIT` over a chain of joins stops once it has enough solutions: the chain's first input is pushed through the rest in growing batches
+- `Streamertail` memoises a whole plan, which a stream query reuses for every window, rather than each of its sub-plans, so planning no longer slows with the square of a plan's size
+- `streamertail_optimizer` has `Group`, `OrderBy`, `Distinct` and `Slice` plan operators (`HashGroup`, `Sort`, `HashDistinct` and `Slice` when planned), with `GroupAggregate` and `OrderKey`; the `Subquery` operators, `SubquerySpec` and `SubqueryProjection` are removed, since a sub-select is now an ordinary plan
+- `ORDER BY`, `MIN` and `MAX` order literals of different kinds consistently: numbers, then booleans, then dates and times, then strings, then other literals
+- `REDUCED` keeps every solution, which SPARQL allows; it no longer removes duplicates
+- `build_logical_plan`, which the RSP engine plans static patterns with, translates its parts as one SPARQL group, so its `FILTER`s apply after its `BIND`s and see their variables, and its blank nodes match as hidden variables, as in a `SELECT`
+- A `FILTER` inside a group reads only that group's variables, as SPARQL scopes it, so a variable bound outside `GRAPH ?g { … FILTER(…) }` is unbound inside; write the `FILTER` after the group to compare with it
+- A plain literal whose text would read as an IRI or a blank node, such as `"urn:x"`, keeps its quotes in the dictionary, so the IRI `<urn:x>` and the string `"urn:x"` are two terms, as RDF says
+- The N3 and SPARQL 1.2 RL reasoners evaluate expressions with `shared::expr` instead of their own copy, so all engines agree
+- A bare number in a program, such as an `OUTPUT EXCLUSIVE { 0, 1 }` label or a constant in a `RULE` pattern, is the typed literal Turtle reads it as
+Fixed
+- `DISTINCT`, `GROUP BY` and the other modifiers saw one value as two when it appeared more than 1,024 rows apart, as results were decoded in chunks with a term table each; one table now serves the whole result
+- `SELECT` with `GROUP BY` and `ORDER BY` in a sub-select gave other results than at top level, and could join outer bindings into a sub-select before its `LIMIT`; the optimizer now pushes bindings only into patterns that give the same answer either way
+- `BNODE()` makes blank-node labels valid in every syntax; they held the query's timestamp
+- `TRUE` and `FALSE` are read in any case, as SPARQL keywords are
+- The W3C SPARQL 1.2 RL tests (`n3/tests/srl_w3c.rs` and `srl_dred.rs`) find their files on Windows: they built `file://` IRIs from Windows paths, against which the manifests' file names did not resolve
+
+0.3.4
+Added
+- `datalog::reasoning::materialisation::dred::DredReasoner` keeps a Datalog materialisation up to date as base facts are inserted and deleted, re-deriving only what the change touches; it honours negated premises and refuses rule sets whose negation runs through their own recursion
+- `n3::srl::SrlDredReasoner` keeps a SPARQL 1.2 RL inference graph up to date as base triples are inserted and deleted: rules of triple patterns, filters and NOT by delete and rederive, GROUP BY and SET rules, beside patterns, negations and other groups too, by recomputing only the solutions a change touches, and rules with GROUND, heads that make blank nodes or lists, values new on every evaluation (BNODE, UUID, STRUUID) or a group key only an assignment binds recomputed when what they read changes, and chain-stratified rule sets re-derived from scratch
+- `n3::N3DredReasoner` keeps an N3 materialisation up to date as facts are inserted and deleted: plain Datalog rules by delete and rederive, and any program with built-ins, lists, formulas, whole-graph tests, existentials or derived rules re-derived from scratch
+- `DredReasoner::with_counting` and `SrlDredReasoner::with_counting` maintain strata without recursion by counting how many rule instances derive each fact, which speeds up bulk changes at the cost of a slower load; counting is off unless asked for
+- `KolibrieDB::set_entailment` keeps what Datalog, SPARQL 1.2 RL or N3 rules entail in the default graph up to date as triples are added and removed by any means, SPARQL Update included: changes are maintained before the next query or on `maintain_entailment`, deleting a triple that is only entailed leaves it in place, and `clear_entailment` takes the entailed triples out again
+- `CrossWindowReasoningMode::Dred` maintains cross-window rules by delete and rederive as windows slide and static data changes, for N3 and SPARQL 1.2 RL rules with negation or aggregation too, which were otherwise derived again on every report
+- `RSPBuilder::set_window_reasoning_mode` keeps what rules over each window's content derive across firings: `WindowReasoningMode::Dred` for any rules, `ExpirationTime` for Datalog rules without negation; `FromScratch` stays the default
+- `/rsp/register` and `/rsp-query` take `cross_window_reasoning` (`incremental`, `naive` or `dred`) and `window_reasoning` (`from_scratch`, `dred` or `expiration_time`)
+- The Python `KolibrieDB` has `set_entailment(rules, language="srl", strategy="spec")` for SPARQL 1.2 RL or N3 rules, with `maintain_entailment`, `clear_entailment` and `has_entailment`
+
+0.3.3
+Added
+- SPARQL 1.2 RL (SPARQL Rules Language) rule sets: `n3::srl::parse_ruleset` reads them and `n3::srl::SrlReasoner` checks, stratifies and evaluates them over Turtle data, returning the inference graph; every test of the W3C SPARQL 1.2 RL suite passes
+- `KolibrieDB::materialize_srl` and `materialize_srl_rules` add what a SPARQL 1.2 RL rule set infers to the store, so SPARQL queries see it; triple terms are kept as triple terms
+- Chain stratification (`Stratification::Chains`) as an opt-in alternative to the specification's stratification, accepting rule sets whose negation or grouping lies on a cycle no chain of rule applications can close
+- The HTTP server takes a SPARQL 1.2 RL rule set in the `srl` field of `/query`, `/rsp/register` and `/rsp-query`, with `srl_strategy` choosing chain stratification, has a `POST /srl/reason` route returning the inference graph and its strata, and the playground has a SPARQL RL rule tab its stream queries use too
+- The Python `KolibrieDB` has `materialize_srl(rule_set, strategy="spec")`
+- The `srl_reason` example evaluates a rule set from the command line and compares its inference graph with an expected one
+- `RSPBuilder::add_srl_rules` runs SPARQL 1.2 RL rule sets in the RSP engine: with `WINDOW :w { … }` blocks in rule bodies and heads they reason across windows, incrementally when they are triple patterns only and from scratch on every report when they use FILTER, NOT, GROUP, SET, GROUND, DATA or new terms in a head; without them they run on each window's content. `RSPBuilder::set_srl_stratification` chooses chain stratification
+- `n3::srl::parse_ruleset_with_windows` reads rule sets with `WINDOW` blocks, and `KolibrieDB::materialize_srl_triples` returns the triples a rule set added
+- Proofs of SPARQL 1.2 RL inference in the `pe:` vocabulary N3 proofs use: `SrlReasoner::enable_proofs` and `proof` write one step per inferred triple with its rule, solution and the triples it matched, down to the input facts and their sources, with `srlp:` evidence for negation, groups, assignments, filters and strata; `srl_reason --proof` prints one, `POST /srl/reason` returns one with `"proof": true`, `KolibrieDB::materialize_srl_proved` returns one, and `RSPBuilder::enable_srl_proofs` makes `RSPEngine::srl_proofs` hand out one per window firing or cross-window report
+Changed
+- `/rsp/register` and `/rsp-query` say why the engine could not be built, after `RSP_BUILD_FAILED:`
+- `/rsp-query` returns every report of a query across windows, as `/rsp/push` does, instead of only the last
+- An `N3Error` can also be `NotWellFormed` or `Unstratifiable`, for SPARQL 1.2 RL rule sets the specification gives no outcome
+- `RSPEngine::advance_time` also closes the window of a stream no item reached, which reports its empty content, so a query or rule reading a silent window, as a negation does, reports instead of waiting for it; windows reporting on `NON_EMPTY_CONTENT` stay quiet
+- The N-Triples reader takes a bare number or boolean, such as `12` or `true`, as the typed literal Turtle reads it as, rather than as a plain string
+Fixed
+- A multi-window RSP query takes its windows' reports in time order: under the `wait` (default) or `timeout` sync policy a window that reported again before the others reported was joined with its latest report only, losing the earlier one, and in single-thread mode a window's results from several reports were joined together
+- A literal constant in a SPARQL triple pattern or VALUES block matches the literal it names: typed and language-tagged literals kept their lexical form only, and bare numbers and booleans such as `12` and `true` were not read as typed literals, so none of them matched anything; `MIN`, `MAX` and a `VALUES` row now return such a value as the typed literal it is
+
+0.3.2
+Added
+- RSP-QL `WINDOW` blocks take a full SPARQL group pattern: FILTER, BIND, VALUES, UNION, GRAPH and nested groups
+- Static background data of a running RSP engine can be changed: `RSPEngine::remove_static_ntriples`, `add_static_triples`, `remove_static_triples`, and `update_static` for SPARQL Update
+- `RSPEngine::advance_time` moves the clock of every window, so windows report when their time has passed instead of when the next item arrives
+- `RSPBuilder::add_rules` runs N3 rules holding a `{ … } <urn:kolibrie:window> :window` graph as cross-window reasoning by itself, so `add_cross_window_rules` is no longer needed for them
+- SPARQL rules reason across windows: a `WINDOW :w { … }` block in `WHERE` reads window `:w`, one in `CONSTRUCT` puts the conclusion there, and triples outside any block are static data; `CombinedRule` gains `conclusion_window_blocks`
+- Cross-window rules name a triple's window with a quoted graph, `{ ?s :p ?o } <urn:kolibrie:window> :w1`, resolved with the query's prefixes; a triple outside any window graph is static data in a premise, and in a conclusion a fact for other rules to read
+- `IncrementalSdsPlus` keeps a materialised streaming dataset as encoded facts across ticks
+- Cross-window N3 rules can use negation (`log:notIncludes`), aggregation (`log:collectAllIn`) and the other N3 built-ins: the N3 reasoner derives them again from scratch on every report, with the scope naming the window a clause reads, or a window graph inside the clause; asking for `CrossWindowReasoningMode::Incremental` with such rules is a build error
+- `KolibrieDB::materialize_n3_document` materializes an N3 document already parsed
+Changed
+- Cross-window rules no longer read a window joined to a predicate in one IRI, `<:w1http://ex/p>`, or static data as `<urn:kolibrie:static:http://ex/p>`; such rules are an error saying how to write them with `<urn:kolibrie:window>`
+- `WindowBlock::patterns` is replaced by `WindowBlock::pattern`, the block's group graph pattern
+- An N3 RDF Message Log names its stream and envelopes under `urn:kolibrie:rdf-message-stream:1` instead of `urn:eyeron:rdf-message-stream:1`
+- `Rule::filters` holds `shared::condition::Condition`, the type SPARQL FILTERs use, instead of `shared::rule::FilterCondition`, which is removed; `Condition::from_filter` is now `streamertail_optimizer::condition_from_filter`
+- Adding to an RSP window no longer copies the content of every open window, so filling large windows is much faster
+- `RSPBuilder::set_cross_window_reasoning_mode` left unset lets the engine choose: incremental reasoning for rules that are plain joins, reasoning from scratch for the rest
+- `RSPEngine::add_static_ntriples` no longer rebuilds every index and the statistics on each call, so adding static data in small batches is much faster
+- RSP queries that join windows with static data reuse the static solutions until the static data changes, and join with a hash join, so each report is much faster
+- The static patterns of an RSP query are planned from the static data's statistics and planned again as they change, instead of once without any data
+- Datalog rules join each premise on the variables already bound instead of in written order, so a rule whose premises are not written in a connected order no longer builds a cross product and runs much faster
+- Incremental cross-window (SDS+) reasoning in the RSP engine keeps its facts encoded in one reasoner across reports and loads static data once per change, instead of decoding, re-encoding and reloading every window and static fact on each report, so each report is much faster with large windows or static data
+Fixed
+- Rule FILTERs comparing two variables, using `||`, `!` or nested conditions, or reading typed numeric literals, are evaluated as SPARQL FILTERs are; a FILTER variable the rule body does not bind is an error
+- RSP-QL queries apply the FILTER, BIND and VALUES outside their WINDOW blocks and the SELECT projection instead of ignoring them; BIND and VALUES in a query that joins windows or static data are an error
+- RSP-QL ISTREAM and DSTREAM compare the projected variables, not every bound variable
+- RSP windows report every window an arriving item closes, oldest first, instead of one; `ON_CONTENT_CHANGE` reports when the content changes rather than when it stays the same; `PERIODIC` reports every STEP
+- Triples given to `RSPBuilder::add_triples` are used as background data instead of being dropped
+- A triple held by two windows of one RSP query stays visible to the one that still holds it
+- Each window of an RSP query matches its pattern and runs its rules over its own content, instead of also over what the other windows held when they last reported
+- Incremental cross-window (SDS+) reasoning drops a window's facts when that window closes, as naive reasoning does, instead of keeping them for a full window width after their last arrival; `WindowData` gains a `slide`
+- Incremental cross-window reasoning no longer keeps facts derived from static data that has since been removed or updated
+- Cross-window rules combined with rules over plain predicates are a build error instead of rules that silently never fire
+- `WINDOW` blocks in the `WHERE` of a SPARQL rule are no longer dropped
+- Incremental cross-window reasoning drops a window's facts once the window has closed, also when its last slide is empty, for the flush at `RSPEngine::stop`, and after `advance_time`, as naive reasoning does, instead of keeping them until a later item arrives; `WindowResult` gains `valid_at` and `ContentContainer` gains `valid_at()`
+- A window an RSP-QL query declares but reads in no `WINDOW` block adds no rows to the query, instead of joining in every triple it holds; such a window can be declared for the cross-window rules that read it
+- `ContentContainer::get_last_timestamp_changed` returns the latest timestamp of the content instead of that of whichever item was added last, which for an `RSPEngine::stop` flush was arbitrary
+
+0.3.1
+Added
+- N3 reasoning (`n3` crate): a full N3 parser and forward `=>` rules over lists, quoted formulas and blank nodes, with existentials introduced only where none is known; the remaining built-ins are reported as unsupported
+- N3 built-ins: `math:` arithmetic, comparisons and trigonometry with exact integers, the `string:` tests, `string:concatenation` and `string:format`, and `log:equalTo` / `log:notEqualTo`
+- N3 `log:outputString` text output
+- N3 graph built-ins: `log:includes`, `log:notIncludes`, `log:collectAllIn`, `log:forAllIn`, `log:conjunction` and `log:conclusion`; rules testing the whole graph wait until it is saturated
+- N3 backward rules (`{ … } <= { … }`), proved on demand up to a configurable depth (`Limits::max_backward_depth`, default 32; `n3_reason --max-backward-depth N`), and `log:query`, whose answers become a run's output
+- N3 backward rules can answer with values not known yet, which later premises bind (unification over non-ground terms)
+- N3 inference fuses: `{ … } => false`, and a fuse when later facts contradict a negation or collection a rule already fired on
+- N3 regular expression built-ins (`string:matches`, `notMatches`, `replace`, `scrape`), `crypto:sha`, `log:uuid`, `log:uri`, `log:skolem`, `log:dtlit`, `log:langlit`, `log:rawType`, the `time:` built-ins, and date and duration arithmetic and comparison in `math:`
+- N3 input as TriG (`n3::parse_trig`: named graphs as `log:nameOf`, RDF 1.2 triple terms) and as RDF Message Logs (`n3::parse_message_log`); `n3::parse_input` picks the reader
+- N3 and Turtle annotations `{| … |}`, and `n3::parse_rdf_star`, which reads `<< s p o >>` as the quoted triple itself
+- `KolibrieDB::try_parse_turtle`, which returns how many triples it added or why the document was rejected
+- SPARQL under N3 entailment: `KolibrieDB::materialize_n3` adds what an N3 document's forward rules entail from the store, so queries see it; backward rules and `log:query` are refused, and `N3Reasoner::has_backward_rules` and `has_queries` say whether a program has them; `N3Reasoner::fact_count` and `facts_since` list the facts added after a point, and `adopt_facts` and `take_facts` let it reason in a `DatasetIndex` it is lent
+- N3 `@forSome` and `@forAll` at any level: formulas that differ only in quantified names are the same term, `log:includes` neither instantiates a universal nor treats an existential as one, and a conclusion's own universals make a statement that holds for every instance; universal facts are answered for every instance, and `{ … } => ?f` rules that conclude a formula held by a variable
+- N3 proofs in eyeron's `pe:` vocabulary that `eyeron --check-proof` accepts (`N3Reasoner::enable_proofs` and `proof_n3`, `n3_reason --proof`)
+- `n3_reason` prints `log:outputString` text as eyeron does, and takes `--canonical` (one statement per line, blank nodes named canonically), `--no-base` and `--timing`; it exits with 65 at an inference fuse, as eyeron does, and 3 for an unsupported feature; `n3_canonical` prints any N3 document in that canonical form
+- N3 `true` as either side of `=>` or `<=`, read as the empty formula; a document's blank node in a rule conclusion names that one node rather than a new one per firing
+- N3 rules whose conclusion names a variable the premise leaves unbound now conclude the other triples; a predicate in a built-in namespace that names no built-in is an ordinary predicate
+- N3 `list:` built-ins (first, rest, firstRest, last, length, member, in, memberAt, remove, notMember, append, reverse, sort, iterate, map), reading `rdf:first`/`rdf:rest` chains as lists, and `rdf:first`/`rdf:rest` matching native lists
+Changed
+- N3 reasoning visits only the rules new facts can feed, loads rules as data only when a premise reads them, joins long premises without quadratic scheduling, joins rules that are plain Datalog over rows of term ids, and matches a round's new facts through groups keyed by each premise's constants instead of a full index, so large rule sets, long premises and large data run much faster
+- `DatasetIndex` and the N3 reasoner's fact tables hash term ids with `TermHasher` instead of the default hasher, so storing and looking up quads is faster; `TermHasher` and its map types move to `shared::id_hash` and are still re-exported from `kolibrie::stats`
+Fixed
+- The Turtle reader losing statements that continue onto the next line, storing `a` as a plain string instead of `rdf:type`, storing numbers and booleans without their datatype, splitting `1.5` into two terms, ignoring statements on the line of a `@prefix`, and misreading `[ … ]`, `( … )` and `"""…"""`; it now reads with the `n3` parser, and Turtle integers come out as typed literals like N-Triples ones
+
+0.3.0
+Added
+- DatalogMTL reasoning over RDF streams (`datalogmtl` crate): `Box`, `Diamond`, `Since`, and stream shapes with channel staleness and expiry
+- Interval-based DatalogMTL engine with future operators and unbounded (periodic) time, alongside the streaming tick engine
+- MeTeoR-syntax parser for DatalogMTL programs
+- DatalogMTL endpoints in the HTTP server: `/datalogmtl/register`, `/datalogmtl/push`, `/datalogmtl/static` and `/datalogmtl/events/`
+- Drone geofencing demo with a visual clock in the web UI, and an updated traffic demo
+- `kolibrie-api`: one crate that re-exports the whole workspace
+- `kolibrie::prelude` with the common entry points
+- `execute()` as the query entry point to prefer, returning `Solutions` or a `QueryError` that names the failing stage
+- `Solutions` and `Solution`: results with named variables; `Solutions::into_rows` for the old row shape
+- `ParseError` with `offending`, `offset_in` and `is_incomplete`, so callers no longer name `nom` types
+- RDF term model in `shared::rdf_term`: canonical spellings, `to_ntriples_term`, `spell_blank_node`, `TermTriple`
+- Skolemisation for exchanging data between systems: `generate_ntriples_skolemised` and `generate_nquads_skolemised`
+- `parse_ntriples_in_scope` and `parse_and_encode_ntriples_in_scope` for streams that share one blank-node scope
+- `QuadSource` for reading quads from any source, with reasoner entry points that read from it
+- `TermEncoder` with `LocalTerms` and `SharedTerms`, plus `KolibrieDB::terms`, `adopt_terms` and read-only `TermView`
+- `TextBindings` for decoded results, used by cross-window joins
+- `KolibrieDB::set_training_seed`, so declarative training is reproducible
+- Python: `RspEngine`, `load_ntriples`, `to_ntriples`, `to_nquads` and their skolemised forms
+- Python: `KnowledgeGraph.add_n3_rules` and `KnowledgeGraph.decode_term`, and reading a value out of a term
+- Python examples for terms, parsing, SPARQL, streaming and Datalog, and the Rust `rdf_terms` example
+
+Changed
+- Builds with any stable Rust 1.85 or newer; no toolchain version is pinned
+- The Python environment for the `ml` feature is declared in `pyproject.toml` and locked in `uv.lock`; `uv sync` installs it, and the ML Docker image installs it the same way
+- `mlschema` is installed from `ml/src/pyproject.toml` instead of `setup.py`, and needs Python 3.10 or newer
+- All crates share the workspace version, edition, licence and minimum Rust version
+- `SparqlDatabase` is renamed `KolibrieDB` and moves from `kolibrie::sparql_database` to `kolibrie::database`, one file per concern; in Python it is `kolibrie.KolibrieDB`
+- `KolibrieDB` has no public fields; its state is reached through methods
+- Query results hold one schema and interned values instead of a map per row
+- The HTTP server answers failed queries and updates with real HTTP status codes
+- The CLI exits non-zero with a message when a query fails, and `--version` follows the workspace version
+- Python `exec_query` raises on a failed query instead of returning an empty list
+- `RSPEngine::stop` returns only after every flushed result has been delivered
+- `datalogmtl` no longer depends on `datalog`
+- `rumqttc` and `chrono` are dev-dependencies, so depending on `kolibrie` no longer pulls in `tokio` and `rustls`
+- API documentation is one sentence per item
+- The README's examples compile, and its hand-written API section points to `cargo doc`
+
+Deprecated
+- `execute_query_rayon_parallel2_volcano`: use `execute`
+- `estimate_operator_selectivity`: use `CostEstimator::estimate_cost`
+
+Removed
+- Inconsistency-tolerant reasoning, including the Python repairs API
+- `datalog::reasoning_experimental` and the two hierarchy reasoning examples
+- Unused APIs: `StorageMode::Hybrid`, `IntervalFactStore::coalesce`, `holds_at_all` and `MlpNeuralPredicate::varmap`
+- Unused dependencies: `candle-nn`, `serde_json` from `shared`, `serde` and `rayon` from `datalogmtl`
+- The five translated READMEs
+- The MeTeoR comparison harness and the benchmark tier and baseline scripts
+
+Fixed
+- The N-Triples reader dropping a literal's datatype
+- RDF/XML `rdf:datatype` and `xml:lang` being ignored
+- Serialisers writing typed literals as plain ones and blank-node subjects as IRIs
+- The Turtle reader stripping the angle brackets of an absolute IRI
+- Reading a second N3 document into a store storing a copy of the first
+- Blank-node labels from different documents being treated as the same node
+- Lossy float round-trip when saving and loading a neural model
+- A malformed training query aborting the process instead of returning an error
+- Python bindings hiding a poisoned lock
+- The `real_scenario` and `repro_sensor_path_benchmark` examples panicking
+
+Security
+- The library crates no longer contain `unsafe` code
+
+0.2.0
+1. Add support multiple window + static data for RSP engine
+2. Modify webui to support stream ingestion for RSP
+3. Refactoring of materialisation & knowledge graph code
+4. Fixes DStream and IStream R2S operators
+5. Adds Reasoning support to RSP (single window materialization)
+6. Add fraud detection system scenario and fix a bux with windowing
+7. Fix a problem with combination_ml example by creating temperature predictor
+8. Cover reasoning with tests
+9. Fix a bug in reasoning related to filtering
+10. Extend a bit test with reasoning
+11. Add RDF-star and SPARQL-star support (quoted triples, Turtle-star/N-Triples-star parsing, SPARQL-star querying)
+12. Add SPARQL-star built-in functions: TRIPLE, SUBJECT, PREDICATE, OBJECT, isTRIPLE
+13. Add DELETE keyword support (basic and DELETE WHERE)
+14. Fix INSERT to handle both normal and quoted triples
+15. Add N-Triples-star and Turtle-star serialization (generate_ntriples, generate_turtle)
+16. Improve Streamertail optimizer with quoted triple cardinality estimation
+17. Fix ArithmeticExpression support in FILTER (properly store and evaluate AST instead of raw strings)
+18. Add probabilistic RULE syntax with PROB annotations (combination, threshold, confidence)
+19. Add ProbabilityStore for per-triple confidence score tracking
+20. Add probabilistic semi-naive materialisation algorithm
+21. Fix literal-in-quoted-triple bug in parse_ntriples_line
+22. Add provenance semiring framework and TagStore for semiring-based reasoning
+23. Remove old probabilistic reasoning path and migrate RULE PROB inference to provenance-based materialisation
+24. Update combined syntax and combined rules examples to use provenance reasoning
+25. Add stratified negation-as-failure (NAF) support: `negative_premise` field in Rule, safety check, `try_add_rule`
+26. Add NOT body atom syntax in SPARQL rule parser
+27. Add single-negative-stratum evaluation in provenance semi-naive materialisation
+28. Add `WmcProvenance` (exact DNF-based WMC with signed literals, De Morgan negation, contradictory-clause pruning)
+29. Add `TopKProofs::negate()` approximate complement via synthetic probability seed
+30. Add polarity-aware RDF-star explanation export (`prob:hasNegatedSeed`)
+31. Add SDD (Sentential Decision Diagram) engine: `SddManager`, vtree, apply, negate, WMC — O(|SDD|) inference
+32. Add `SddProvenance` implementing `Provenance` trait backed by SDD
+33. Add `PROB(combination=sdd)` parser arm
+34. Rename `WmcProvenance` to `DnfWmcProvenance` with backward-compat type alias
+35. Add `pub mod sdd` to shared crate
+36. Add `SeedSpec`, `ExclusiveChoice`, and differentiable SDD utilities for neural fact seeding
+37. Extend `SddManager` with explicit negative weights, variable kinds, and `exactly_one` support
+38. Add neural training query structures: loss functions, optimizer kinds, and training clause metadata
+39. Add seeded SDD materialisation bridge and semi-naive inference with initial tags
+40. Add Candle-based CPU `MlpNeuralPredicate` with binary and categorical outputs
+41. Add ML feature loader for numeric training rows from SPARQL queries
+42. Add end-to-end neural training execution with exact SDD probabilities and gradient backpropagation
+43. Add parser support for first-class neural training and wire training into combined rule execution
+44. Add tests for exclusive SDD semantics, differentiable WMC gradients, feature loading, parser coverage, and end-to-end ML training
+45. Add first-class neurosymbolic syntax: `MODEL`, `NEURAL RELATION`, and `TRAIN NEURAL RELATION`
+46. Extend parser and query model to store neural declarations alongside `PREFIX`, `RULE`, and normal queries
+47. Add neural relation registry and model artifact tracking in `SparqlDatabase`
+48. Add runtime support to materialize neural relations as normal RDF predicates in `WHERE` and `RULE` patterns
+49. Keep `ML.PREDICT` compatibility lowering into the first-class neural relation path
+50. Add relation-driven training with `DATA { ... }` and fallback training with `QUERY { SELECT ... }`
+51. Rewrite MNIST neurosymbolic example to use the new first-class neural syntax
+52. Add parser and runtime tests for first-class neural syntax, `ML.PREDICT` alias lowering, and neural relation execution
+53. Remove the legacy public `ML.TRAIN(...)` compatibility syntax in favor of `TRAIN NEURAL RELATION`
+54. Extend `ML.PREDICT` with Candle-backed execution for models trained via `TRAIN NEURAL RELATION`, automatic rule-time materialization of ML outputs, Python fallback for legacy models, and probability companion facts for binary predictions
+55. Small refactor of SparqlDatabase
+56. Add cross-window SDS/SDS+ representation for RSP-QL reasoning under annotated predicates
+57. Add `ExpirationProvenance` semiring with max/min expiry propagation for cross-window entailment
+58. Add naive cross-window SDS+ materialisation algorithm for full recomputation
+59. Add incremental cross-window SDS+ materialisation algorithm with `SdsWithExpiry`
+60. Fix provenance semi-naive materialisation to re-trigger derivations when existing fact tags improve
+61. Add explicit initial-delta API for provenance semi-naive reasoning so incremental SDS+ starts from `D_new`
+62. Extend N3 document parser for shared prefix blocks, multiple rules, full IRI terms, optional final conclusion dots, and leftover-input validation
+63. Add SDS-aware N3 rule parser wrapper with `WindowContext` and component/window IRI discovery
+64. Add correctness tests comparing naive and incremental cross-window SDS+ outputs and expiry behavior
+65. Add RSP builder API for opt-in cross-window rules via `add_cross_window_rules`
+66. Integrate cross-window SDS+ reasoning into the RSP engine for `Triple` + `SimpleR2R`
+67. Preserve event timestamps in RSP window contents for SDS construction
+68. Add selectable cross-window reasoning mode for RSP evaluation: naive vs incremental
+69. Add RSP integration tests for cross-window derived facts, no-rule baseline, and expiry behavior
+70. Add CityBench-inspired cross-window benchmarks for naive vs incremental SDS+ reasoning
+71. Add RSP-engine CityBench-inspired benchmark using generated streams, S2R windowing, and cross-window rules
+72. Add family-tree cross-window SDS+ benchmark with parentOf facts in SDS stream 1 and all other family facts in SDS stream 2
+73. Add old/new data-ratio evaluation for family-tree benchmark to compare incremental update against naive from-scratch recomputation
+74. Add first-class top-level `ML.PREDICT` syntax outside `RULE`, with neural-relation-based materialization after training, ambiguity checks for model-to-relation mapping, parser/runtime tests, and updated `predict_after_train` example
+75. Clean Python bindings API by exposing `kolibrie.SparqlDatabase`, `KnowledgeGraph`, and related classes without `Py*` prefixes; add `SparqlDatabase.load_file(path, format=None)` with Turtle, N-Triples, and RDF/XML dispatch; update Python examples
+76. Fix Streamertail star-join planning to avoid object-position star explosions in path queries
+77. Add graph-aware `DatasetIndex` with `GraphId`, `Quad`, `QuadPattern`, graph-scoped indexes, default-graph compatibility methods, and named-graph lookup support
+78. Migrate `SparqlDatabase` canonical storage from `UnifiedIndex`/`BTreeSet<Triple>` to `DatasetIndex`, keeping triples as the default-graph public API
+79. Add default and named graph insert/delete/query paths, N-Quads parsing/serialization, graph clearing, and same-triple-in-multiple-graphs handling
+80. Add SPARQL named graph execution support for `GRAPH <g>`, `GRAPH ?g`, `FROM NAMED`, and mixed default/named graph joins
+81. Update optimizer, Streamertail execution, query builder/engine, RSP code, ML execution, HTTP server, and Datalog reasoning to read/write through `DatasetIndex`
+82. Remove legacy `index_manager` module usage and direct `SparqlDatabase.triples` storage access from runtime code
+83. Add named graph tests for default graph isolation, named graph selection, graph variable binding, `FROM NAMED` filtering, and N-Quads roundtrip
+84. Re-run WatDiv 10M benchmark on the DatasetIndex-backed implementation and record that default graph queries complete without catastrophic regression
+85. Add stable probabilistic stream occurrence identities with `SeedRegistry`, immutable snapshots, overlapping-window identity preservation, and non-recycled seed IDs
+86. Add a hash-consed canonical full-lineage DAG with literal, conjunction, disjunction, and negation nodes for provenance materialisation
+87. Add opt-in `PROB(provenance=hybrid, ...)` configuration, explicit exact/lower-bound/needs-exact result statuses, metrics, and RDF-star result annotations
+88. Add lazy best-first top-k proof enumeration with exact retained-proof WMC, adaptive k tightening, cap-hit detection, and marginal-gain probing
+89. Add selective full-lineage SDD compilation with interruptible deadline/node budgets and exact handling of negation and exclusive groups
+90. Add probabilistic RSP ingestion, occurrence-aware window sidecars, live-window lineage rebuilding, and latest hybrid result access
+91. Move neural training target evaluation to full lineage and selective exact SDD/WMC gradients while preserving first-class neural training syntax
+92. Add brute-force, lineage, top-k, SDD, parser, RSP, expiry/rebuild, and multi-thread ingestion tests plus hybrid Criterion benchmarks
+93. Add certified probability intervals for hybrid top-k evaluation, including lower/upper bounds, residual frontier accounting, and bounded Alert/NoAlert decisions
+94. Add automatic interval-driven top-k to SDD switching with adaptive k growth, exact retained-proof WMC, probe accounting, and conservative interruption behavior
+95. Add explicit `threshold=auto:cost(fp=...,fn=...)` parser support with cost-ratio threshold resolution and strict validation of malformed or unsafe policies
+96. Extend hybrid probability results, metrics, RDF-star annotations, and RSP consumers with bounded results, upper bounds, effective thresholds, and threshold policy metadata
+97. Preserve legacy numeric threshold behavior and reject automatic threshold syntax for legacy `combination=topk` threshold-as-k parsing
+98. Add interval oracle, certified alert/no-alert, uncertain escalation, residual/probe accounting, parser, RDF, stream, and RSP regression tests
+99. Extend hybrid Criterion benchmarks with certified decision rates, interval width, SDD node counts, escalation rate, latency percentiles, and survivor recall checks
+100. Unify standard SELECT and Update handling in the existing `nom` parser -> recursive group algebra -> logical plan -> Streamertail optimizer -> physical execution architecture; remove the parallel strict parser and recursive evaluator
+101. Extend the existing parser and plans with fixed, variable, nested, missing, and empty `GRAPH` patterns plus multiset `UNION`, while preserving FILTER, arithmetic, BIND, VALUES, subqueries, aggregation, ordering, limits, and RDF-star
+102. Add SPARQL dataset replacement for `FROM` and `FROM NAMED`: merged duplicate-free query defaults, restricted named-graph visibility, and the required empty default graph for `FROM NAMED` without `FROM`
+103. Support exactly six SPARQL Update forms on default and named graphs: `INSERT DATA`, `DELETE DATA`, `INSERT ... WHERE`, `DELETE ... WHERE`, combined `DELETE/INSERT ... WHERE`, and `DELETE WHERE`
+104. Evaluate each Update `WHERE` once through the same optimized query plan, instantiate DELETE and INSERT from one binding snapshot, delete before inserting, and allocate INSERT template blank nodes per solution
+105. Preserve named quads and empty graph identities through index rebuilding and database unions; graph-variable execution includes catalogued empty named graphs for empty patterns
+106. Route Rust, legacy query/update adapters, Python `update()`, and HTTP updates through the unified implementation, with parser, GRAPH, UNION, dataset, Update, optimizer, RDF-star, and integration regression coverage and no new dependency
+107. Remove the deprecated `execute_query` adapter and migrate CLI, HTTP server, benchmarks, and examples to `execute_query_rayon_parallel2_volcano`
+108. Remove the superseded pre-Streamertail join methods (`par_join`, `perform_join`, `perform_join_par_simd_with_strict_filter_1..4`, `perform_join_sequential`, `perform_join_sequential_simd`) and their SIMD helpers from `SparqlDatabase`
+109. Remove the unused `apply_filters_simd` filter-evaluation path from `SparqlDatabase` in favor of Streamertail `Condition` evaluation
+110. Remove the unused streaming join and merge-join helper chain from `shared::join_algorithm`, keeping `perform_hash_join_for_rules` for Datalog rule evaluation
+111. Fix rule premises with constant subject/object matching every triple with the same predicate
+112. Fix rule premises with a variable predicate silently deriving nothing
+113. Fix repeated-variable premises like `rel(V, V)` matching triples where subject != object
+114. Replace the four join operators that all ran the same dependent join with three real algorithms: `BindJoin`, `HashJoin`, and `NestedLoopJoin`, each parallelized with rayon
+115. Cost each join algorithm by its actual work so the optimizer picks bind join for selective left sides, hash join for wide ones, and nested loop for Cartesian products
+116. Collect per-predicate distinct subject and object counts in `DatabaseStats`
+117. Estimate join cardinality from shared variables and distinct counts instead of `min(left, right) * selectivity`
+118. Order joins by greedy connected selection over scan groups, replacing the pairwise cost swap that pushed unbound scans ahead of selective anchors
+119. Estimate scan cardinality from the variables a plan prefix already binds
+120. Validate quad terms before cloning the binding in `match_quad`
+121. Add optional `exec-stats` feature with scan probe, candidate quad, and emitted row counters
+122. Add cross-shape tests asserting identical result bags regardless of pattern order
+123. Add `term_order` module giving ORDER BY, MIN, and MAX one total order (unbound, then numbers by value, then other terms), fixing the comparison cycle on mixed numeric and non-numeric values
+124. Fix FILTER error semantics with three-valued logic: unbound variables, type mismatches, and division by zero drop the row, also under negation and `&&`/`||`; non-numeric operands compare lexically
+125. Fix GROUP BY results to carry only grouping keys and aggregates, and share one aggregate implementation between top-level queries and subqueries
+126. Fix subquery ORDER BY to sort before LIMIT, and decode sort keys once per row instead of once per comparison
+127. Fix QueryBuilder OFFSET/LIMIT to apply after sorting and return nothing instead of panicking when the offset is past the result size
+128. Refresh cached database statistics after every triple/quad insert, delete, N-Triples load, and SPARQL Update; count datasets up to 100,000 quads exactly and sample larger ones with a size-proportional step
+129. Refine the cost model with a per-probe scan cost, star-pattern cardinality estimate, hash join for cross products, and zero cost for invisible named graphs; skip plan memoization for plans carrying inline data
+130. Reduce execution allocations: share `DatasetView` through `Arc`, evaluate FILTER and decode rows in chunks per dictionary lock, move the input bindings into the last UNION branch, and skip duplicate checks when only one default graph is visible
+131. Add `optimizer_hotpath` Criterion benchmark and tests for allocation profile, operator work counters, join-variant equivalence, FILTER, ORDER BY, aggregation scope, QueryBuilder ordering, and statistics invalidation
+132. Make ML opt-in behind the `ml` Cargo feature across `kolibrie`, CLI, HTTP server, and Python binding; ML syntax still parses without it and execution returns `ML_FEATURE_DISABLED`
+133. Add `MlExecutionContext` trust policy (`ml_policy` module) that denies ML execution by default, with `execute_sparql_with_ml_context` and `SparqlDatabase::with_ml_context`
+134. Add HTTP model allowlist via `KOLIBRIE_MODEL_ALLOWLIST` (JSON registry with artifact paths and SHA-256 digests); HTTP never trains, writes artifacts, or registers query declarations, and returns stable error codes
+135. Add trusted-local training through `MlExecutionContext::trusted_local(output_dir)`; `SAVE_TO` accepts only a validated filename and never overwrites an existing artifact
+136. Add native model `to_bytes`/`from_bytes`, honor the declared MLP architecture in training, and stop Python example predictors from training on import
+137. Route the Streamertail `MLPredict` operator through the ML policy (approved models only), remove its legacy handler helpers, and move `ML.PREDICT` alias lowering into `ml_syntax`
+138. Make the default Docker image ML-free; `--build-arg ENABLE_ML=true` builds the optional ML runtime
+139. Add `COUNT(*)` and DISTINCT aggregates (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`) through a shared `aggregate` module; an ungrouped empty input yields one row and non-numeric operands leave SUM/AVG unbound
+140. Add ordered QueryBuilder API: `get_ordered_triples()` and `get_ordered_decoded_triples()`
+141. Add ML security, aggregate COUNT/DISTINCT, ordered QueryBuilder, and Python example import-safety tests
+142. Add `PlanningStatsPolicy` (`AlwaysFresh` or `Bounded { minimum_batch, refresh_fraction }`); the default `Bounded { 100, 0.5 }` reuses planning statistics until enough of the store has changed instead of rebuilding after every write
+143. Add mutation generation and reset counters to `DatasetIndex`, plus `for_each_quad`, `for_each_quad_in_graph`, `count_graph`, and `count_quads` for visiting and counting without materializing quads
+144. Add `PlanningStatsSnapshot`, `get_or_build_planning_stats`, `replace_dataset_index`, and rebuild count/time metrics (`stats_rebuild_metrics`) to `SparqlDatabase`
+145. Rewrite statistics collection as one pass over the quads with a fast term hasher (`TermMap`, `TermSet`) and stable hash-based sampling that does not depend on visit order
+146. Skip building statistics for plans with no join order to choose, and give graphs missing from a stale snapshot a cardinality of 1 so new predicates and named graphs stay queryable
+147. Add `replay_profile` example and tests for the statistics cache, statistics collector, and result safety under stale statistics
+148. Add the program API (`program` module): `compile_program`, `execute_program`, and `query_program_result` run `MODEL` / `NEURAL RELATION` / `TRAIN NEURAL RELATION`, a top-level `ML.PREDICT`, and several `RULE` blocks as one execution
+149. Add `ML.PREDICT ... OUTPUT ?var DISTRIBUTION` to publish every label with its probability as an exclusive choice instead of only the top label
+150. Support multiple `RULE` blocks per request (`CombinedQuery.rules`), evaluated to one joint SDD fixpoint; single-rule entry points reject multi-rule requests through `single_rule()`
+151. Add `PredictionSnapshot` validation for frozen, predicted, and tagged probabilistic inputs: label domain and order, sum within 1e-7 without renormalization, conflict and overlap checks
+152. Publish program results as a separate hypothesis-view dataset with `prob:value` RDF-star annotations; the input triples are never modified, and trained artifacts and neural declarations are published only after the whole run succeeds
+153. Add resource limits for program execution (`ProgramLimits`: seeds, SDD nodes, deadline) with budgeted SDD operations (`SddLimits`, `try_infer_new_facts_with_sdd_seed_specs`) that stop materialisation and discard partial results
+154. Add checked rule lowering that rejects windows, NOT, VALUES, BIND, subqueries, in-rule `ML.PREDICT`, and non-SDD PROB modes instead of silently dropping them
+155. Fix neural training loss to average once over all supervised examples in a batch (`optimizer_step` takes the example count) and guard cross-entropy/BCE gradients at zero probability
+156. Add `execute_supervised_training` for label-supervised training without a background reasoner, and an `implicit_neural_materialization` switch so program runs and result queries never trigger hidden predictions
+157. Reuse the input row for the last match of each scan in the Streamertail engine instead of cloning it for every match
+158. Add MNIST addition as a Kolibrie program: `mnist_addition` example, shared `mnist_program` text, `mnist_compare` benchmark adapter, and the former Rust-built rules kept as a differential oracle
+159. Add program tests for the parser, rule lowering, joint execution, exclusive semantics, publication, snapshot lifecycle, coverage, resource limits, and ML train/predict agreement
+
+0.1.1
+1. Modify whole project by making Cargo workspace
+2. Modify GPU CUDA
+3. Add proc_macro for GPU ```[gpu::main]```
+4. Add cuda example
+5. Add possibility to make a user defined function
+6. Add user defined function example
+7. Add 'CONCAT' keyword
+8. Add indexing optimization
+9. Modify WHERE clause by accept a uri in addition to variable or literal
+10. Modify query by adding semicolon
+11. Modify query, ability to write nested query
+12. Add Datalog engine
+13. Add Trie indexing for Datalog engine
+14. Modify workspace split everything into parts (triple&dict -> shared, kg -> datalog)
+15. Modify N3 logic by including nested rules
+16. Modify N3 parser by utilize rayon
+17. Modify Indexing by removing Trie algorithm and using my own from triple
+18. Modify Indexing by adding Rule Index, add some examples
+19. Modify knowledge Graph adding parallel processing for semi-naive
+20. Modify SPARQL syntax by combining SPARQL + LP 
+21. Modify SPARQL syntax make execution of SPARQL + LP (N3 logic)
+22. Integrate project with Python (currently only Datalog)
+23. Modify SPARQL by making CUDA as a feature (by default disabled)
+24. Add ARM instructions to 'FILTER'
+25. Small cleaning
+26. Modify Datalog by adding inconsistency
+27. Add example in Rust and Python with inconsistency
+28. Fix problem with inconsistency
+29. Fix SIMD part for ARM instructions
+30. Modify SPARQL + LP syntax by adding multiple parameter set
+31. Add parsing for machine learning SPARQL + LP + ML
+32. Ability to use machine learning models
+33. Modify execution, make it as a separate file
+34. Add ARM support for machine learning wrapper
+35. Minor fix of example with backward chaining
+36. Modify machine learning execution, more depend on query
+37. Add error handling
+38. Modify ML handler to use MLSchema and ability to run multiple ML models
+39. Modify FILTER to have such epxression: ?age > 10 && ?age < 15 or ?age < 10 || ?age > 15
+40. Add multiple conclusion, add example with mqtt (real scenario)
+41. Modify multiple conclusion
+42. Fix mqtt real scenario
+43. Modify ML handler for using different machine learning algorithms
+44. Modify ML execution to make it more generic
+45. Modify ML handler by making MLSchema global, clean some parts of ML
+46. Minor update of ML handler
+47. Fix problem with handling different ML models
+48. Modify ML handler by taking and compare models from Turtle file
+49. Modify FILTER by adding arithmetic epxression
+50. Clean SPARQL
+51. Design QueryBuilder class for functional API
+52. Add into Python wrapper QueryBuilder
+53. Modify License
+54. Add RSP
+55. Modify RULE syntax instead of N3 logic conclusion use CONSTRUCT
+56. Separate RULE syntax and SPARQL syntax
+57. Add tests for parser
+58. Improve License
+59. Add Dockerfile
+60. Minor fix in ML examples
+61. Minor fix of dependency vulnarability
+62. Modify ML by adding ability to link OUTPUT with CONSTRUCT clause
+63. Add an ML example with link OUTPUT and CONSTRUCT clause
+64. Fix ML example with link OUTPUT and CONSTRUCT clause
+65. Integrate RSP with QueryBuilder
+66. Add tests for QueryBuilder
+67. Modify wrapper of QueryBuilder by adding RSP
+68. Add an example in Python for RSP
+69. Add N-Triples parser
+70. Add in some files license header
+71. Ability to querying 10M triples
+72. Improve optimizer and joining algorithm for processing 10M triples
+73. Use sorted-merge join algorithm instead of nested loop for big data
+74. Modify sorted-merge join algorithm by using IDs instead of string
+75. Integrate RSP with a parser
+76. Minor fix of RULE syntax
+77. Modify parser for execution when RSP
+78. Add Hierarchy reasoning
+79. Major update hierarchy reasoning
+80. Add LIMIT
+81. Major fix of RULE syntax
+82. Update README and minor change
+83. Add CLI for Kolibrie
+84. Update one dependency to a new version
+85. Update dependencies for parsing
+86. Add combination stream
+87. Add new queries for processing 10M triples
+88. Improve volcano optimizer
+89. Improve volcano optimizer by using IDs instead of string
+90. Improve volcano optimizer by improving cardinality estimator and join algorithms
+91. Minor change
+92. Minor fix of queries in combination example
+93. Improve parser by adding Retrieve RSP-QL syntax and add example
+94. Minor fix of volcano optimizer
+95. Add ORDER BY keyword
+96. Separate join by adding into shared workspace
+97. Modify naive and semi-naive algorithms by using hash join algorithm
+98. Small cleaning
+99. Cargo cleaning
+100. Minor fix of predicate
+101. Add initial RSP support
+102. Modify sparqldatabase to isolate parsing, encoding and adding of ntriple data
+103. Minor fix of predicate
+104. Modify SpaqlDatabase and UnifiedIndex by adding deletion for triples, added to unit test
+105. Multiple window support for RSP-QL syntax
+106. Fix a small bug with windowing (retrieve the queries that are executed in each window)
+107. Major refactoring of Volcano Optimizer (splitting into separate files)
+108. Major update of Volcano Optimizer: correctly execute all query patterns in optimizer
+109. Store into cache database stats
+110. Properly estimate operators
+111. Repalce BTreeMap with HashMap
+112. Improve join algorithms
+113. Add ability to recognize different shapes of query such as snowflake, line, star
+114. Rename knowledge_graph.rs to reasoning.rs and rename class KnowledgeGraph to Reasoner & remove unused class
+115. Improve Volcano Optimizer by including filtering
+116. Improve Volcano Optimizer by adding nested query support
+117. Improve Volcano Optimizer by adding BIND, UDF, INSERT, VALUES support
+118. Modified RSP engine
+119. Improve windowing of RSP engine
+120. Add slicing for BIND instead of Vec
+121. Adding support multi-window for SingleThread
+122. Rename Volcano Optimizer to Streamertail
+123. Improve error handler
+124. Add StorageManager and trait for coordinating between static and streaming data
+125. Add join operation for RSP engine
+126. Modify RSP engine by using crossbeam instead of mpsc
+127. Full rename of volcano optimizer into streamertail optimizer
+128. Modify LSM-Tree by supporting disk storage layer
+129. Fix problem with ML execution
+130. Add full combination example (RSP + Reasoning + ML)
+131. Split LSM-Tree
+132. MLPredict operator for Streamertail optimizer
+133. Improve docker, webui and add support of n-triples
+134. Fix a bug with reasoning n-triples
+135. Fix a bug with a select all query
+136. Add syntatix sugar 'a' for rdf:type
+137. Modify test for parser
+138. Modify webui and support of rule chains
+139. Fix a bug with reasoning
+140. Fix a bug with dictionary in parser instead of cloning everything, clone a pointer
+141. Modify webui by adding support of N3 logic and Turtle
+
+0.1.0
+1. Parsing RDF/XML
+2. Parsing Turtle
+3. Parsing N3
+4. Desing SQL syntax
+5. Desing JOINing
+5. Add aggregation functions (MIN, MAX, AVG, SUM)
+6. Add 'FILTER' keyword
+7. Add 'INSERT' keyword
+8. Ability to make 'SELECT *' or select all
+9. Add 'VALUES' keyword
+10. Ability to read files (dataset files)
+12. Add benchmark
+13. Add unit tests
+14. Add examples
+15. Modify join by using rayon
+16. Modify parse_rdf by using rayon and crossbeam
+17. Modify join by uisng hash join and use rayon for parallel computation
+18. Add volcano optimizer and cardinality estimator
+19. Add knowledge graph
+20. Add forward and backward chaining
+21. Ability to process N3 logic 
+22. Add IStream, RStream, DStream
+23. Add sliding window
+24. Add policies (window close policy, content change policy, non-empty content policy, periodic policy)
+25. Add REST API for database engine
+26. Ability to generate synthetic dataset

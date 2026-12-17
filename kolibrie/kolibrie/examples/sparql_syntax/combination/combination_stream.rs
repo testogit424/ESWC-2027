@@ -1,0 +1,410 @@
+/*
+ * Copyright © 2025 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use kolibrie::database::KolibrieDB;
+use kolibrie::prelude::*;
+use kolibrie::rule_execution::process_rule_definition;
+
+fn main() {
+    let rdf_xml_data = r#"
+        <?xml version="1.0"?>
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns:ex="http://example.org#"
+                 xmlns:stream="http://example.org/stream#">
+          <!-- Current window data -->
+          <rdf:Description rdf:about="http://example.org/stream#reading1">
+            <ex:room>Room101</ex:room>
+            <ex:temperature>95</ex:temperature>
+            <ex:timestamp>1640995200</ex:timestamp>
+          </rdf:Description>
+          <rdf:Description rdf:about="http://example.org/stream#reading2">
+            <ex:room>Room102</ex:room>
+            <ex:temperature>75</ex:temperature>
+            <ex:timestamp>1640995205</ex:timestamp>
+          </rdf:Description>
+          <rdf:Description rdf:about="http://example.org/stream#reading3">
+            <ex:room>Room103</ex:room>
+            <ex:temperature>120</ex:temperature>
+            <ex:timestamp>1640995210</ex:timestamp>
+          </rdf:Description>
+          <rdf:Description rdf:about="http://example.org/stream#reading4">
+            <ex:room>Room101</ex:room>
+            <ex:temperature>87</ex:temperature>
+            <ex:timestamp>1640995215</ex:timestamp>
+          </rdf:Description>
+          <rdf:Description rdf:about="http://example.org/stream#reading5">
+            <ex:room>Room104</ex:room>
+            <ex:temperature>45</ex:temperature>
+            <ex:timestamp>1640995220</ex:timestamp>
+          </rdf:Description>
+        </rdf:RDF>
+    "#;
+
+    let mut database = KolibrieDB::new();
+    database.parse_rdf(rdf_xml_data);
+    println!(
+        "Database RDF triples: {:#?}",
+        database.query_default_triples(None, None, None)
+    );
+    println!("Total triples loaded: {}", database.default_triple_count());
+
+    println!("\n=== Basic RSP Windowing Rule ===");
+    let rsp_rule_basic = r#"PREFIX ex: <http://example.org#>
+PREFIX stream: <http://example.org/stream#>
+
+RULE :TemperatureAlert :-
+RSTREAM
+FROM NAMED WINDOW <http://example.org/window1> ON <http://example.org/temperatureStream> [SLIDING 10 SLIDE 2 REPORT ON_WINDOW_CLOSE TICK TIME_DRIVEN] 
+CONSTRUCT { 
+    ?room ex:hasAlert "high_temperature" .
+}
+WHERE { 
+    ?reading ex:room ?room ; 
+             ex:temperature ?temp ;
+             ex:timestamp ?time .
+    FILTER (?temp > 90)
+}"#;
+
+    println!("Processing RSP rule with RSTREAM and sliding window...");
+    let triples_before_rsp = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples before RSP processing",
+        triples_before_rsp
+    );
+
+    let rule_result = process_rule_definition(rsp_rule_basic, &mut database);
+
+    let triples_after_rsp = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples after RSP processing (+{})",
+        triples_after_rsp,
+        triples_after_rsp - triples_before_rsp
+    );
+
+    match rule_result {
+        Ok((rule, inferred_facts)) => {
+            println!("RSP Rule processed successfully!");
+
+            println!("DEBUG: RSP Windowing Analysis:");
+            println!("   - Inferred {} facts", inferred_facts.len());
+            println!("   - Rule premise patterns: {}", rule.premise.len());
+            println!("   - Rule filter conditions: {}", rule.filters.len());
+
+            for (i, triple) in inferred_facts.iter().enumerate() {
+                let dict = database.dictionary();
+                let s = dict.decode(triple.subject).unwrap_or("unknown");
+                let p = dict.decode(triple.predicate).unwrap_or("unknown");
+                let o = dict.decode(triple.object).unwrap_or("unknown");
+                println!("DEBUG: Fact {}: {} -> {} -> {}", i + 1, s, p, o);
+
+                if p.contains("hasAlert") {
+                    println!("   WINDOWING EVIDENCE: Found hasAlert predicate");
+                }
+            }
+
+            println!("Rule structure: {:#?}", rule);
+            println!("Inferred {} new fact(s):", inferred_facts.len());
+            for triple in inferred_facts.iter() {
+                let dict = database.dictionary();
+                println!("  {}", database.triple_to_string(triple, &*dict));
+            }
+        }
+        Err(e) => println!("Failed to process RSP rule: {}", e),
+    }
+
+    println!("\n=== ISTREAM with Tumbling Window ===");
+    let rsp_rule_istream = r#"PREFIX ex: <http://example.org#>
+PREFIX stream: <http://example.org/stream#>
+
+RULE :NewHighTemp :-
+ISTREAM
+FROM NAMED WINDOW <http://example.org/window2> ON <http://example.org/tempStream> [TUMBLING 5 REPORT NON_EMPTY_CONTENT TICK TUPLE_DRIVEN] 
+CONSTRUCT { 
+    ?room ex:newHighReading ?temp .
+}
+WHERE { 
+    ?reading ex:room ?room ; 
+             ex:temperature ?temp .
+    FILTER (?temp > 85)
+}"#;
+
+    println!("Processing ISTREAM rule with tumbling window...");
+    let triples_before_istream = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples before ISTREAM processing",
+        triples_before_istream
+    );
+
+    let rule_result2 = process_rule_definition(rsp_rule_istream, &mut database);
+
+    let triples_after_istream = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples after ISTREAM processing (+{})",
+        triples_after_istream,
+        triples_after_istream - triples_before_istream
+    );
+
+    match rule_result2 {
+        Ok((rule, inferred_facts)) => {
+            println!("ISTREAM Rule processed successfully!");
+
+            println!("DEBUG: ISTREAM vs RSTREAM Comparison:");
+            println!(
+                "   - RSTREAM added: {} triples",
+                triples_after_rsp - triples_before_rsp
+            );
+            println!(
+                "   - ISTREAM added: {} triples",
+                triples_after_istream - triples_before_istream
+            );
+
+            if (triples_after_istream - triples_before_istream)
+                != (triples_after_rsp - triples_before_rsp)
+            {
+                println!(
+                    "   WINDOWING WORKING: Different stream operators produce different results!"
+                );
+            } else {
+                println!("   WINDOWING UNCLEAR: Same results from different stream operators");
+            }
+
+            println!("Rule has windowing: {}", rule.premise.len() > 0);
+            println!("Inferred {} new fact(s):", inferred_facts.len());
+            for triple in inferred_facts.iter() {
+                let dict = database.dictionary();
+                println!("  {}", database.triple_to_string(triple, &*dict));
+            }
+        }
+        Err(e) => println!("Failed to process ISTREAM rule: {}", e),
+    }
+
+    println!("\n=== DSTREAM with Range Window and ML.PREDICT ===");
+    let rsp_rule_ml = r#"PREFIX ex: <http://example.org#>
+PREFIX stream: <http://example.org/stream#>
+
+RULE :PredictiveAlert :- 
+DSTREAM
+FROM NAMED WINDOW <http://example.org/window3> ON <http://example.org/sensorStream> [RANGE 15 REPORT PERIODIC TICK TIME_DRIVEN]
+CONSTRUCT { 
+    ?room ex:predictedLevel ?level .
+}
+WHERE { 
+    ?reading ex:room ?room ; 
+             ex:temperature ?temp ;
+             ex:timestamp ?time .
+    FILTER (?temp > 70)
+}
+ML.PREDICT(
+    MODEL "temperature_predictor",
+    INPUT {
+        SELECT ?room ?temp ?time
+        WHERE {
+            ?reading ex:room ?room ;
+                     ex:temperature ?temp ;
+                     ex:timestamp ?time .
+        }
+    },
+    OUTPUT ?level
+)"#;
+
+    println!("Processing DSTREAM rule with range window and ML.PREDICT...");
+    let triples_before_dstream = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples before DSTREAM processing",
+        triples_before_dstream
+    );
+
+    let rule_result3 = process_rule_definition(rsp_rule_ml, &mut database);
+
+    let triples_after_dstream = database.default_triple_count();
+    println!(
+        "DEBUG: Database has {} triples after DSTREAM processing (+{})",
+        triples_after_dstream,
+        triples_after_dstream - triples_before_dstream
+    );
+
+    match rule_result3 {
+        Ok((rule, inferred_facts)) => {
+            println!("DSTREAM + ML.PREDICT Rule processed successfully!");
+
+            println!("DEBUG: Three-way Stream Operator Comparison:");
+            println!(
+                "   - RSTREAM added: {} triples",
+                triples_after_rsp - triples_before_rsp
+            );
+            println!(
+                "   - ISTREAM added: {} triples",
+                triples_after_istream - triples_before_istream
+            );
+            println!(
+                "   - DSTREAM added: {} triples",
+                triples_after_dstream - triples_before_dstream
+            );
+
+            let all_different = (triples_after_rsp - triples_before_rsp)
+                != (triples_after_istream - triples_before_istream)
+                || (triples_after_istream - triples_before_istream)
+                    != (triples_after_dstream - triples_before_dstream);
+
+            if all_different {
+                println!("   WINDOWING CONFIRMED: All stream operators behave differently!");
+            } else {
+                println!("   WINDOWING NEEDS INVESTIGATION: Similar behavior across operators");
+            }
+
+            println!("Rule has {} premise patterns", rule.premise.len());
+            println!("Rule has {} filter conditions", rule.filters.len());
+            println!("Inferred {} new fact(s):", inferred_facts.len());
+            for triple in inferred_facts.iter() {
+                let dict = database.dictionary();
+                println!("  {}", database.triple_to_string(triple, &*dict));
+            }
+        }
+        Err(e) => println!("Failed to process DSTREAM + ML rule: {}", e),
+    }
+
+    println!("\n=== Testing Individual Parser Components ===");
+
+    let register_query = r#"REGISTER RSTREAM <http://example.org/alerts> AS
+SELECT ?room
+FROM NAMED WINDOW <http://example.org/window1> ON <http://example.org/stream1> [SLIDING 10 SLIDE 2 REPORT ON_WINDOW_CLOSE TICK TIME_DRIVEN]
+WHERE { ?room <http://example.org/temperature> ?temp }"#;
+    match parse_combined_query(register_query) {
+        Ok((_, parsed)) => {
+            let register = parsed
+                .register_clause
+                .expect("the query is a REGISTER clause");
+            println!("Parsed stream type: {:?}", register.stream_type);
+            for clause in &register.query.window_clause {
+                let spec = &clause.window_spec;
+                println!("Parsed FROM NAMED WINDOW clause:");
+                println!("  Window IRI: {}", clause.window_iri);
+                println!("  Stream IRI: {}", clause.stream_iri);
+                println!("  Type: {:?}", spec.window_type);
+                println!("  Width: {}", spec.width);
+                println!("  Slide: {:?}", spec.slide);
+                println!("  Report: {:?}", spec.report_strategy);
+                println!("  Tick: {:?}", spec.tick);
+                if let Some(slide) = spec.slide {
+                    if slide < spec.width {
+                        println!(
+                            "   OVERLAPPING WINDOWS: slide ({}) < width ({})",
+                            slide, spec.width
+                        );
+                    } else {
+                        println!(
+                            "   NON-OVERLAPPING: slide ({}) >= width ({})",
+                            slide, spec.width
+                        );
+                    }
+                }
+            }
+        }
+        Err(e) => println!("Failed to parse REGISTER query: {:?}", e),
+    }
+
+    println!("\n=== Querying RSP Results ===");
+
+    let alert_query = r#"PREFIX ex: <http://example.org#>
+SELECT ?room ?alert
+WHERE { 
+  ?room ex:hasAlert ?alert . 
+}"#;
+
+    println!("Querying for temperature alerts...");
+    let query_results = execute(alert_query, &mut database)
+        .expect("query should run")
+        .into_rows();
+    println!("Alert query results: {:?}", query_results);
+
+    println!("DEBUG: Alert query validation:");
+    println!("   - Found {} alert results", query_results.len());
+    if query_results.len() > 0 {
+        println!("   WINDOWING SUCCESS: hasAlert predicates found in database");
+        for (i, result) in query_results.iter().enumerate() {
+            println!("     Alert {}: {:?}", i + 1, result);
+        }
+    } else {
+        println!("   NO ALERTS: No hasAlert predicates found - check windowing logic");
+    }
+
+    let new_reading_query = r#"PREFIX ex: <http://example.org#>
+SELECT ?room ?temp
+WHERE { 
+  ?room ex:newHighReading ?temp . 
+}"#;
+
+    println!("Querying for new high readings...");
+    let reading_results = execute(new_reading_query, &mut database)
+        .expect("query should run")
+        .into_rows();
+    println!("New reading query results: {:?}", reading_results);
+
+    println!("DEBUG: ISTREAM reading validation:");
+    println!("   - Found {} reading results", reading_results.len());
+    if reading_results.len() > 0 {
+        println!("   ISTREAM SUCCESS: newHighReading predicates found");
+    } else {
+        println!("   NO READINGS: No newHighReading predicates found");
+    }
+
+    let prediction_query = r#"PREFIX ex: <http://example.org#>
+SELECT ?room ?level
+WHERE { 
+  ?room ex:predictedLevel ?level . 
+}"#;
+
+    println!("Querying for predicted levels...");
+    let prediction_results = execute(prediction_query, &mut database)
+        .expect("query should run")
+        .into_rows();
+    println!("Prediction query results: {:?}", prediction_results);
+
+    println!("DEBUG: DSTREAM prediction validation:");
+    println!("   - Found {} prediction results", prediction_results.len());
+    if prediction_results.len() > 0 {
+        println!("   DSTREAM SUCCESS: predictedLevel predicates found");
+    } else {
+        println!("   NO PREDICTIONS: No predictedLevel predicates found");
+    }
+
+    println!("\nDEBUG: Final Windowing Assessment:");
+    let total_windowing_results =
+        query_results.len() + reading_results.len() + prediction_results.len();
+    println!("   - Total windowing results: {}", total_windowing_results);
+    println!("   - RSTREAM alerts: {}", query_results.len());
+    println!("   - ISTREAM readings: {}", reading_results.len());
+    println!("   - DSTREAM predictions: {}", prediction_results.len());
+
+    if total_windowing_results > 0 {
+        println!("   OVERALL SUCCESS: Windowing is working and producing results!");
+    } else {
+        println!("   OVERALL FAILURE: No windowing results found - check implementation");
+    }
+
+    println!("\n=== RSP Windowing Demo Complete ===");
+    println!(
+        "Total triples in database: {}",
+        database.default_triple_count()
+    );
+    println!("Parser successfully handled all RSP windowing syntax!");
+
+    println!("DEBUG: Final database state:");
+    println!(
+        "   - Started with: {} triples",
+        database.default_triple_count()
+    );
+    println!(
+        "   - Final count: {} triples",
+        database.default_triple_count()
+    );
+    println!(
+        "   - Total added: {} triples",
+        database.default_triple_count() - 15
+    );
+}

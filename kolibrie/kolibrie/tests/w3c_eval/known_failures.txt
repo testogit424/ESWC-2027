@@ -1,0 +1,56 @@
+# W3C evaluation tests that do not pass yet, one `suite/directory/test` per line,
+# with the first line of the failure after `#`. Rewritten by running the test with
+# W3C_WRITE_KNOWN_FAILURES=1; the list must only shrink.
+sparql10/basic/quotes-3  # solutions differ
+sparql10/basic/quotes-4  # solutions differ
+sparql10/dataset/dawg-dataset-11  # solutions differ
+sparql10/dataset/dawg-dataset-12b  # solutions differ
+sparql10/expr-builtin/dawg-lang-3  # solutions differ
+sparql10/expr-ops/add-numbers-cast  # solutions differ
+sparql10/expr-ops/subtract-numbers-cast  # solutions differ
+sparql10/expr-ops/multiply-numbers-cast  # solutions differ
+sparql10/expr-ops/divide-numbers-cast  # solutions differ
+sparql10/expr-ops/unplus-2  # solutions differ
+sparql10/expr-ops/unminus-2  # solutions differ
+sparql10/graph/graph-variable-scope  # solutions differ
+sparql10/graph/graph-optional  # solutions differ
+sparql10/i18n/normalization-1  # kolibrie/tests/w3c/sparql10/i18n/normalization-01.ttl: syntax error at byte 641: unexpected character '́'
+sparql10/open-world/open-eq-08  # solutions differ
+sparql10/open-world/open-eq-10  # solutions differ
+sparql10/open-world/open-eq-11  # solutions differ
+sparql10/open-world/open-eq-12  # solutions differ
+sparql10/optional-filter/dawg-optional-filter-005-not-simplified  # solutions differ
+sparql10/sort/dawg-sort-1  # no rs:ResultSet
+sparql10/sort/dawg-sort-2  # no rs:ResultSet
+sparql10/sort/dawg-sort-3  # no rs:ResultSet
+sparql10/sort/dawg-sort-4  # no rs:ResultSet
+sparql10/sort/dawg-sort-5  # no rs:ResultSet
+sparql10/sort/dawg-sort-6  # no rs:ResultSet
+sparql10/sort/dawg-sort-7  # no rs:ResultSet
+sparql10/sort/dawg-sort-8  # no rs:ResultSet
+sparql10/sort/dawg-sort-9  # no rs:ResultSet
+sparql10/sort/dawg-sort-10  # no rs:ResultSet
+sparql11/aggregates/agg-empty-group-count-graph  # solutions differ
+sparql11/aggregates/agg-avg-distinct  # solutions differ
+sparql11/aggregates/agg-sum-distinct  # solutions differ
+sparql11/bindings/graph-from-named-1  # cannot read graph files of type Some("trig")
+sparql11/bindings/graph-from-named-2  # cannot read graph files of type Some("trig")
+sparql11/bindings/graph-from-named-3  # cannot read graph files of type Some("trig")
+sparql11/cast/cast-float  # solutions differ
+sparql11/cast/cast-double  # solutions differ
+sparql11/cast/cast-decimal  # solutions differ
+sparql11/cast/cast-string  # solutions differ
+sparql11/csv-tsv-res/tsv03  # solutions differ
+sparql11/functions/ceil01  # solutions differ
+sparql11/functions/floor01  # solutions differ
+sparql11/functions/round01  # solutions differ
+sparql11/functions/seconds  # solutions differ
+sparql11/functions/bnode01  # solutions differ
+sparql11/functions/strbefore02  # solutions differ
+sparql11/subquery/subquery01  # solutions differ
+sparql11/subquery/subquery02  # solutions differ
+sparql11/subquery/subquery03  # solutions differ
+sparql11/subquery/subquery04  # solutions differ
+sparql11/subquery/subquery05  # solutions differ
+sparql11/subquery/subquery06  # solutions differ
+sparql11/subquery/subquery07  # solutions differ

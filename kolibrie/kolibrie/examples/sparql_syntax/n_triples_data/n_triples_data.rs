@@ -1,0 +1,45 @@
+/*
+ * Copyright © 2025 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use kolibrie::prelude::*;
+
+fn n_triple_simple_query() {
+    let mut db = KolibrieDB::new();
+
+    let ntriples_data = r#"
+<http://example.org/john> <http://example.org/hasFriend> <http://example.org/jane> .
+<http://example.org/jane> <http://example.org/name> "Jane Doe" .
+<http://example.org/john> <http://example.org/name> "John Smith" .
+<http://example.org/jane> <http://example.org/age> "25"^^<http://www.w3.org/2001/XMLSchema#integer> .
+<http://example.org/john> <http://example.org/age> "30"^^<http://www.w3.org/2001/XMLSchema#integer> .
+    "#;
+
+    db.parse_ntriples_and_add(ntriples_data);
+
+    let sparql_query = r#"
+    PREFIX ex: <http://example.org/> 
+    SELECT ?name 
+    WHERE {
+        ?person ex:hasFriend ?friend . 
+        ?friend ex:name ?name
+    }"#;
+
+    let results = execute(sparql_query, &mut db)
+        .expect("query should run")
+        .into_rows();
+    println!("Query Results:");
+    for result in results {
+        if let [name] = &result[..] {
+            println!("Friend's name: {}", name);
+        }
+    }
+}
+
+fn main() {
+    n_triple_simple_query();
+}

@@ -1,0 +1,13 @@
+# Versions used for the paper's runs (Windows 11, Python 3.12.7). Install with: pip install -r requirements.txt
+deepproblog==2.1.0
+problog==2.3.0
+pysdd==1.0.6
+torch==2.5.0
+torchvision==0.20.0
+numpy==1.26.3
+psutil==7.0.0
+pyoxigraph==0.5.14
+rdflib==7.1.0
+pytest>=8
+# The glue-code baseline (DeepProbLog + RDF store)
+-e ../rdf-nesy

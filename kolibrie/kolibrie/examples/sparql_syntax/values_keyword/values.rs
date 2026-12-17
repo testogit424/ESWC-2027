@@ -1,0 +1,49 @@
+/*
+ * Copyright © 2024 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use kolibrie::prelude::*;
+
+fn values() {
+    let rdf_data = r#"
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF
+    xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:ex="http://example.org/">
+
+    <rdf:Description rdf:about="http://example.org/person1">
+        <ex:worksAt rdf:resource="http://example.org/companyA"/>
+    </rdf:Description>
+
+    <rdf:Description rdf:about="http://example.org/person2">
+        <ex:worksAt rdf:resource="http://example.org/companyB"/>
+    </rdf:Description>
+
+    <rdf:Description rdf:about="http://example.org/person3">
+        <ex:worksAt rdf:resource="http://example.org/companyA"/>
+    </rdf:Description>
+
+</rdf:RDF>
+"#;
+    let mut database = KolibrieDB::new();
+    database.parse_rdf(rdf_data);
+
+    let sparql_query = r#"PREFIX ex: <http://example.org/> SELECT ?person ?company WHERE { VALUES ?company { ex:companyA ex:companyB } ?person ex:worksAt ?company }"#;
+
+    let results = execute(sparql_query, &mut database)
+        .expect("query should run")
+        .into_rows();
+
+    println!("Query Results:");
+    for result in results {
+        println!("{:?}", result);
+    }
+}
+
+fn main() {
+    values();
+}

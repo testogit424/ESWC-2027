@@ -1,0 +1,53 @@
+/*
+ * Copyright © 2024 Anonymous
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ * you can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+//! Renders derived triples back into MeTeoR's textual form, coalesced into closed intervals
+
+use crate::parser::RDF_TYPE;
+use shared::dictionary::Dictionary;
+use shared::triple::Triple;
+use std::collections::{BTreeSet, HashMap};
+
+/// Render a triple as a MeTeoR atom string (no interval): `(x, rdf:type, A)` → `A(x)`;  `(x, C, y)`
+/// → `C(x,y)`
+pub fn atom_string(triple: &Triple, dict: &Dictionary) -> String {
+    let s = dict.decode(triple.subject).unwrap_or("?");
+    let p = dict.decode(triple.predicate).unwrap_or("?");
+    let o = dict.decode(triple.object).unwrap_or("?");
+    if p == RDF_TYPE {
+        format!("{}({})", o, s)
+    } else {
+        format!("{}({},{})", p, s, o)
+    }
+}
+
+/// Coalesces a triple's integer time points into sorted `Pred(args)@[l,r]` lines
+pub fn format_tick_sets(ticks: &HashMap<Triple, BTreeSet<u64>>, dict: &Dictionary) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (triple, points) in ticks {
+        let atom = atom_string(triple, dict);
+        for (lo, hi) in coalesce(points) {
+            lines.push(format!("{}@[{},{}]", atom, lo, hi));
+        }
+    }
+    lines.sort();
+    lines
+}
+
+/// Merge a sorted set of integer points into maximal contiguous closed intervals
+fn coalesce(points: &BTreeSet<u64>) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for &t in points {
+        match out.last_mut() {
+            Some(last) if last.1 + 1 == t => last.1 = t,
+            Some(last) if last.1 == t => {}
+            _ => out.push((t, t)),
+        }
+    }
+    out
+}
